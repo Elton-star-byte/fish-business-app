@@ -42,6 +42,7 @@ function CashFlow() {
   const [paymentAmount, setPaymentAmount] = useState({});
   const [filterType, setFilterType] = useState("all");
   const [filterCustomer, setFilterCustomer] = useState("");
+  const [filterPartialCustomer, setFilterPartialCustomer] = useState(""); // New state for partial payments filter
   const [filterStartDate, setFilterStartDate] = useState("");
   const [filterEndDate, setFilterEndDate] = useState("");
   const [sortColumn, setSortColumn] = useState("created_at");
@@ -51,6 +52,7 @@ function CashFlow() {
   const [toast, setToast] = useState(null);
   const [errors, setErrors] = useState({});
   const [isFormExpanded, setIsFormExpanded] = useState(true);
+  const [lastAction, setLastAction] = useState(null); // Store last sale action for undo
 
   const showToast = (message, type) => {
     setToast({ message, type });
@@ -96,14 +98,16 @@ function CashFlow() {
       setTransactions(txnData || []);
       setFilteredTransactions(txnData || []);
 
-      // Calculate cash in hand for current period (today, Sep 15, 2025)
-      const todayStart = new Date("2025-09-15T00:00:00Z").toISOString();
-      const todayEnd = new Date("2025-09-15T23:59:59Z").toISOString();
+      // Calculate cash in hand for current period (today)
+      const todayStart = new Date();
+      todayStart.setHours(0, 0, 0, 0);
+      const todayEnd = new Date();
+      todayEnd.setHours(23, 59, 59, 999);
       const { data: todayCashData, error: todayCashError } = await supabase
         .from("cash_flow")
         .select("type, amount, created_at")
-        .gte("created_at", todayStart)
-        .lte("created_at", todayEnd);
+        .gte("created_at", todayStart.toISOString())
+        .lte("created_at", todayEnd.toISOString());
       if (todayCashError) {
         console.error(
           "Error calculating today's cash in hand:",
@@ -120,15 +124,19 @@ function CashFlow() {
         0,
       );
 
-      // Calculate cash in hand for previous period (yesterday, Sep 14, 2025)
-      const yesterdayStart = new Date("2025-09-14T00:00:00Z").toISOString();
-      const yesterdayEnd = new Date("2025-09-14T23:59:59Z").toISOString();
+      // Calculate cash in hand for previous period (yesterday)
+      const yesterdayStart = new Date();
+      yesterdayStart.setDate(yesterdayStart.getDate() - 1);
+      yesterdayStart.setHours(0, 0, 0, 0);
+      const yesterdayEnd = new Date();
+      yesterdayEnd.setDate(yesterdayEnd.getDate() - 1);
+      yesterdayEnd.setHours(23, 59, 59, 999);
       const { data: yesterdayCashData, error: yesterdayCashError } =
         await supabase
           .from("cash_flow")
           .select("type, amount, created_at")
-          .gte("created_at", yesterdayStart)
-          .lte("created_at", yesterdayEnd);
+          .gte("created_at", yesterdayStart.toISOString())
+          .lte("created_at", yesterdayEnd.toISOString());
       if (yesterdayCashError) {
         console.error(
           "Error calculating yesterday's cash in hand:",
@@ -298,7 +306,7 @@ function CashFlow() {
     if (type === "sale") {
       if (!fishType) newErrors.fishType = "Fish type is required";
       if (!quantity || parseFloat(quantity) <= 0)
-        newErrors.quantity = "Valid quantity is required";
+        newErrors.quantity = "Valid quantity (positive number) is required";
       if (!totalPrice || parseFloat(totalPrice) <= 0)
         newErrors.totalPrice = "Valid total price is required";
       if (!amountPaid || parseFloat(amountPaid) < 0)
@@ -327,12 +335,34 @@ function CashFlow() {
     setFormLoading(true);
     let newTransaction = {};
     let partialPayment = null;
+    let inventoryUpdate = null;
 
     try {
       if (type === "sale") {
-        const parsedQuantity = parseFloat(quantity);
+        const parsedQuantity = Number(parseFloat(quantity).toFixed(2)); // Ensure 2 decimal places
         const parsedTotalPrice = parseFloat(totalPrice);
         const parsedAmountPaid = parseFloat(amountPaid);
+
+        // Insert into sales table
+        const saleEntry = {
+          fish_type: fishType,
+          customer,
+          quantity: parsedQuantity,
+          unit,
+          total_price: parsedTotalPrice,
+          amount_paid: parsedAmountPaid,
+          created_at: new Date().toISOString(),
+        };
+        const { data: saleData, error: saleError } = await supabase
+          .from("sales")
+          .insert([saleEntry])
+          .select()
+          .single();
+        if (saleError) {
+          console.error("Error adding sale to sales table:", saleError);
+          showToast(`Failed to add sale: ${saleError.message}`, "error");
+          return;
+        }
 
         const { data: inventoryData, error: inventoryError } = await supabase
           .from("fish_inventory")
@@ -348,16 +378,16 @@ function CashFlow() {
           );
           return;
         }
-        if (!inventoryData || inventoryData.quantity < parsedQuantity) {
+        if (!inventoryData || parseFloat(inventoryData.quantity) < parsedQuantity) {
           showToast(
-            `Insufficient stock for ${fishType} (${unit}). Available: ${inventoryData?.quantity || 0} ${unit}`,
+            `Insufficient stock for ${fishType} (${unit}). Available: ${inventoryData?.quantity.toFixed(2) || 0} ${unit}`,
             "error",
           );
           return;
         }
 
-        const newQuantity = inventoryData.quantity - parsedQuantity;
-        if (newQuantity === 0) {
+        const newQuantity = (parseFloat(inventoryData.quantity) - parsedQuantity).toFixed(2);
+        if (parseFloat(newQuantity) === 0) {
           const { error: deleteError } = await supabase
             .from("fish_inventory")
             .delete()
@@ -370,13 +400,14 @@ function CashFlow() {
             );
             return;
           }
+          inventoryUpdate = { id: inventoryData.id, wasDeleted: true };
         } else {
-          const newTotalStockPrice = newQuantity * inventoryData.price_per_unit;
+          const newTotalStockPrice = (parseFloat(newQuantity) * parseFloat(inventoryData.price_per_unit)).toFixed(2);
           const { error: updateError } = await supabase
             .from("fish_inventory")
             .update({
-              quantity: newQuantity,
-              total_stock_price: newTotalStockPrice,
+              quantity: parseFloat(newQuantity),
+              total_stock_price: parseFloat(newTotalStockPrice),
               created_at: new Date().toISOString(),
             })
             .eq("id", inventoryData.id);
@@ -388,6 +419,12 @@ function CashFlow() {
             );
             return;
           }
+          inventoryUpdate = {
+            id: inventoryData.id,
+            previousQuantity: inventoryData.quantity,
+            previousTotalStockPrice: inventoryData.total_stock_price,
+            wasDeleted: false,
+          };
         }
 
         newTransaction = {
@@ -398,6 +435,18 @@ function CashFlow() {
           amount: parsedAmountPaid,
           created_at: new Date().toISOString(),
         };
+        const { data: txnData, error: txnError } = await supabase
+          .from("cash_flow")
+          .insert([newTransaction])
+          .select()
+          .single();
+        if (txnError) {
+          console.error("Error adding transaction:", txnError);
+          showToast(`Failed to add transaction: ${txnError.message}`, "error");
+          return;
+        }
+        newTransaction.id = txnData.id;
+
         if (parsedAmountPaid < parsedTotalPrice) {
           partialPayment = {
             item: `${fishType} Sale`,
@@ -406,7 +455,50 @@ function CashFlow() {
             name: customer,
             created_at: new Date().toISOString(),
           };
+          const { data: partialData, error: partialError } = await supabase
+            .from("partially_paid_transactions")
+            .insert([partialPayment])
+            .select()
+            .single();
+          if (partialError) {
+            console.error("Error adding partial payment:", partialError);
+            showToast(
+              `Failed to add partial payment: ${partialError.message}`,
+              "error",
+            );
+          }
+          partialPayment.id = partialData?.id;
         }
+
+        // Store last action for undo
+        setLastAction({
+          type: "sale",
+          transaction: newTransaction,
+          partialPayment,
+          inventoryUpdate: {
+            fishType,
+            unit,
+            quantity: parsedQuantity,
+            ...inventoryUpdate,
+          },
+          saleId: saleData.id,
+        });
+
+        // Clear form
+        setType("sale");
+        setFishType("");
+        setUnit("qty");
+        setQuantity("");
+        setTotalPrice("");
+        setAmountPaid("");
+        setCustomer("");
+        setItem("");
+        setAmount("");
+        setCategory("");
+        setDescription("");
+        setErrors({});
+        await fetchData();
+        showToast("Transaction logged successfully!", "success");
       } else if (type === "expense") {
         const parsedAmount = parseFloat(amount);
         newTransaction = {
@@ -415,6 +507,29 @@ function CashFlow() {
           amount: parsedAmount,
           created_at: new Date().toISOString(),
         };
+        const { data: txnData, error: txnError } = await supabase
+          .from("cash_flow")
+          .insert([newTransaction])
+          .select()
+          .single();
+        if (txnError) {
+          console.error("Error adding transaction:", txnError);
+          showToast(`Failed to add transaction: ${txnError.message}`, "error");
+          return;
+        }
+        newTransaction.id = txnData.id;
+
+        // Store last action for undo
+        setLastAction({
+          type: "expense",
+          transaction: newTransaction,
+        });
+
+        setItem("");
+        setAmount("");
+        setErrors({});
+        await fetchData();
+        showToast("Transaction logged successfully!", "success");
       } else if (type === "other_income") {
         const parsedAmount = parseFloat(amount);
         newTransaction = {
@@ -424,47 +539,163 @@ function CashFlow() {
           amount: parsedAmount,
           created_at: new Date().toISOString(),
         };
-      }
-
-      const { error: txnError } = await supabase
-        .from("cash_flow")
-        .insert([newTransaction]);
-      if (txnError) {
-        console.error("Error adding transaction:", txnError);
-        showToast(`Failed to add transaction: ${txnError.message}`, "error");
-        return;
-      }
-
-      if (partialPayment) {
-        const { error: partialError } = await supabase
-          .from("partially_paid_transactions")
-          .insert([partialPayment]);
-        if (partialError) {
-          console.error("Error adding partial payment:", partialError);
-          showToast(
-            `Failed to add partial payment: ${partialError.message}`,
-            "error",
-          );
+        const { data: txnData, error: txnError } = await supabase
+          .from("cash_flow")
+          .insert([newTransaction])
+          .select()
+          .single();
+        if (txnError) {
+          console.error("Error adding transaction:", txnError);
+          showToast(`Failed to add transaction: ${txnError.message}`, "error");
+          return;
         }
-      }
+        newTransaction.id = txnData.id;
 
-      setType("sale");
-      setFishType("");
-      setUnit("qty");
-      setQuantity("");
-      setTotalPrice("");
-      setAmountPaid("");
-      setCustomer("");
-      setItem("");
-      setAmount("");
-      setCategory("");
-      setDescription("");
-      setErrors({});
-      await fetchData();
-      showToast("Transaction logged successfully!", "success");
+        // Store last action for undo
+        setLastAction({
+          type: "other_income",
+          transaction: newTransaction,
+        });
+
+        setAmount("");
+        setCategory("");
+        setDescription("");
+        setErrors({});
+        await fetchData();
+        showToast("Transaction logged successfully!", "success");
+      }
     } catch (error) {
       console.error("Unexpected error in handleSubmit:", error);
       showToast("An unexpected error occurred", "error");
+    } finally {
+      setFormLoading(false);
+    }
+  };
+
+  const handleUndo = async () => {
+    if (!lastAction) {
+      showToast("No action to undo", "error");
+      return;
+    }
+
+    setFormLoading(true);
+    try {
+      if (lastAction.type === "sale") {
+        // Delete sale from sales table
+        if (lastAction.saleId) {
+          const { error: saleError } = await supabase
+            .from("sales")
+            .delete()
+            .eq("id", lastAction.saleId);
+          if (saleError) {
+            console.error("Error undoing sale:", saleError);
+            showToast(`Failed to undo sale: ${saleError.message}`, "error");
+            return;
+          }
+        }
+
+        // Delete cash flow transaction
+        const { error: txnError } = await supabase
+          .from("cash_flow")
+          .delete()
+          .eq("id", lastAction.transaction.id);
+        if (txnError) {
+          console.error("Error undoing transaction:", txnError);
+          showToast(`Failed to undo transaction: ${txnError.message}`, "error");
+          return;
+        }
+
+        // Delete partial payment if exists
+        if (lastAction.partialPayment?.id) {
+          const { error: partialError } = await supabase
+            .from("partially_paid_transactions")
+            .delete()
+            .eq("id", lastAction.partialPayment.id);
+          if (partialError) {
+            console.error("Error undoing partial payment:", partialError);
+            showToast(
+              `Failed to undo partial payment: ${partialError.message}`,
+              "error",
+            );
+          }
+        }
+
+        // Restore inventory
+        if (lastAction.inventoryUpdate) {
+          if (lastAction.inventoryUpdate.wasDeleted) {
+            // Re-insert deleted inventory record
+            const { error: insertError } = await supabase
+              .from("fish_inventory")
+              .insert({
+                fish_type: lastAction.inventoryUpdate.fishType,
+                unit: lastAction.inventoryUpdate.unit,
+                quantity: parseFloat(lastAction.inventoryUpdate.quantity),
+                price_per_unit: lastAction.inventoryUpdate.previousTotalStockPrice / lastAction.inventoryUpdate.previousQuantity,
+                total_stock_price: parseFloat(lastAction.inventoryUpdate.previousTotalStockPrice),
+                created_at: new Date().toISOString(),
+              });
+            if (insertError) {
+              console.error("Error restoring inventory:", insertError);
+              showToast(
+                `Failed to restore inventory: ${insertError.message}`,
+                "error",
+              );
+              return;
+            }
+          } else {
+            // Update existing inventory record
+            const { data: inventoryData, error: fetchError } = await supabase
+              .from("fish_inventory")
+              .select("quantity, total_stock_price")
+              .eq("id", lastAction.inventoryUpdate.id)
+              .single();
+            if (fetchError) {
+              console.error("Error fetching inventory for undo:", fetchError);
+              showToast(
+                `Failed to fetch inventory for undo: ${fetchError.message}`,
+                "error",
+              );
+              return;
+            }
+            const restoredQuantity = (parseFloat(inventoryData.quantity) + parseFloat(lastAction.inventoryUpdate.quantity)).toFixed(2);
+            const restoredTotalStockPrice = (parseFloat(inventoryData.total_stock_price) + parseFloat(lastAction.inventoryUpdate.previousTotalStockPrice)).toFixed(2);
+            const { error: updateError } = await supabase
+              .from("fish_inventory")
+              .update({
+                quantity: parseFloat(restoredQuantity),
+                total_stock_price: parseFloat(restoredTotalStockPrice),
+                created_at: new Date().toISOString(),
+              })
+              .eq("id", lastAction.inventoryUpdate.id);
+            if (updateError) {
+              console.error("Error restoring inventory:", updateError);
+              showToast(
+                `Failed to restore inventory: ${updateError.message}`,
+                "error",
+              );
+              return;
+            }
+          }
+        }
+      } else if (lastAction.type === "expense" || lastAction.type === "other_income") {
+        // Delete cash flow transaction
+        const { error: txnError } = await supabase
+          .from("cash_flow")
+          .delete()
+          .eq("id", lastAction.transaction.id);
+        if (txnError) {
+          console.error("Error undoing transaction:", txnError);
+          showToast(`Failed to undo transaction: ${txnError.message}`, "error");
+          return;
+        }
+      }
+
+      setLastAction(null);
+      await fetchData();
+      showToast("Action undone successfully!", "success");
+    } catch (error) {
+      console.error("Unexpected error in handleUndo:", error);
+      showToast("An unexpected error occurred while undoing action", "error");
     } finally {
       setFormLoading(false);
     }
@@ -491,10 +722,10 @@ function CashFlow() {
         return;
       }
 
-      const newAmountPaid = data.amount_paid + amountToAdd;
-      const newAmountOwed = data.amount_owed - amountToAdd;
+      const newAmountPaid = (parseFloat(data.amount_paid) + amountToAdd).toFixed(2);
+      const newAmountOwed = (parseFloat(data.amount_owed) - amountToAdd).toFixed(2);
 
-      if (newAmountOwed < 0) {
+      if (parseFloat(newAmountOwed) < 0) {
         showToast("Payment exceeds amount owed", "error");
         return;
       }
@@ -514,7 +745,7 @@ function CashFlow() {
         showToast(`Failed to record income: ${cashFlowError.message}`, "error");
       }
 
-      if (newAmountOwed === 0) {
+      if (parseFloat(newAmountOwed) === 0) {
         const { error: deleteError } = await supabase
           .from("partially_paid_transactions")
           .delete()
@@ -531,7 +762,7 @@ function CashFlow() {
       } else {
         const { error: updateError } = await supabase
           .from("partially_paid_transactions")
-          .update({ amount_paid: newAmountPaid, amount_owed: newAmountOwed })
+          .update({ amount_paid: parseFloat(newAmountPaid), amount_owed: parseFloat(newAmountOwed) })
           .eq("id", id);
 
         if (updateError) {
@@ -572,6 +803,23 @@ function CashFlow() {
       setSortDirection("asc");
     }
   };
+
+  // Format quantity for display
+  const formatQuantity = (qty) => {
+    if (!qty) return "-";
+    return parseFloat(qty).toFixed(2);
+  };
+
+  // Calculate count of unique people and total amount owed
+  const uniquePeopleCount = [...new Set(partialSalesPayments.map(txn => txn.name))].length;
+  const totalAmountOwed = partialSalesPayments.reduce((sum, txn) => sum + parseFloat(txn.amount_owed), 0).toFixed(2);
+
+  // Filter partial sales payments by customer name
+  const filteredPartialPayments = partialSalesPayments.filter(txn =>
+    filterPartialCustomer
+      ? txn.name.toLowerCase().includes(filterPartialCustomer.toLowerCase())
+      : true
+  );
 
   return (
     <motion.div
@@ -629,12 +877,52 @@ function CashFlow() {
               <h3 className="text-2xl font-bold text-secondary">
                 Log Transaction
               </h3>
-              <button
-                className="sm:hidden text-primary font-semibold"
-                onClick={() => setIsFormExpanded(!isFormExpanded)}
-              >
-                {isFormExpanded ? "Collapse" : "Expand"}
-              </button>
+              <div className="flex gap-2">
+                {lastAction && (
+                  <button
+                    onClick={handleUndo}
+                    disabled={formLoading}
+                    className={`p-2 rounded text-white flex items-center justify-center ${
+                      formLoading
+                        ? "bg-gray-400 cursor-not-allowed"
+                        : "bg-red-500 hover:bg-red-600 transition"
+                    }`}
+                  >
+                    {formLoading ? (
+                      <>
+                        <svg
+                          className="animate-spin h-5 w-5 mr-2 text-white"
+                          viewBox="0 0 24 24"
+                        >
+                          <circle
+                            className="opacity-25"
+                            cx="12"
+                            cy="12"
+                            r="10"
+                            stroke="currentColor"
+                            strokeWidth="4"
+                            fill="none"
+                          />
+                          <path
+                            className="opacity-75"
+                            fill="currentColor"
+                            d="M4 12a8 8 0 018-8v8z"
+                          />
+                        </svg>
+                        Undoing...
+                      </>
+                    ) : (
+                      "Undo Last Action"
+                    )}
+                  </button>
+                )}
+                <button
+                  className="sm:hidden text-primary font-semibold"
+                  onClick={() => setIsFormExpanded(!isFormExpanded)}
+                >
+                  {isFormExpanded ? "Collapse" : "Expand"}
+                </button>
+              </div>
             </div>
             <div className="mb-4">
               <label className="block text-secondary mb-2">Type</label>
@@ -733,14 +1021,19 @@ function CashFlow() {
                         </label>
                         <input
                           type="number"
-                          placeholder="Enter quantity"
+                          placeholder="Enter quantity (e.g., 2.12)"
                           value={quantity}
                           onChange={(e) => {
-                            setQuantity(e.target.value);
-                            setErrors({ ...errors, quantity: "" });
+                            const value = e.target.value;
+                            // Allow empty input or valid number with up to 2 decimal places
+                            if (value === "" || /^\d*\.?\d{0,2}$/.test(value)) {
+                              setQuantity(value);
+                              setErrors({ ...errors, quantity: "" });
+                            }
                           }}
                           className={`w-full sm:w-1/2 p-2 border rounded ${errors.quantity ? "border-red-500" : ""}`}
                           step="0.01"
+                          min="0.01"
                           required
                         />
                         {errors.quantity && (
@@ -1112,7 +1405,7 @@ function CashFlow() {
                         </span>
                       </td>
                       <td className="p-2">{txn.item || "-"}</td>
-                      <td className="p-2">{txn.quantity || "-"}</td>
+                      <td className="p-2">{formatQuantity(txn.quantity)}</td>
                       <td className="p-2">
                         TZS{" "}
                         {txn.amount.toLocaleString("en-TZ", {
@@ -1137,9 +1430,33 @@ function CashFlow() {
         animate={{ scale: 1 }}
         className="p-6 bg-gray-50 rounded-lg shadow border mt-6"
       >
-        <h3 className="text-2xl font-bold text-secondary mb-4">
+        <h3 className="text-2xl font-bold text-secondary mb-2">
           Partially Paid Sales Transactions
         </h3>
+        <div className="mb-4">
+          <p className="text-secondary">
+            Total Customers: {uniquePeopleCount}
+          </p>
+          <p className="text-secondary">
+            Total Amount Owed: TZS{" "}
+            {parseFloat(totalAmountOwed).toLocaleString("en-TZ", {
+              minimumFractionDigits: 2,
+              maximumFractionDigits: 2,
+            })}
+          </p>
+        </div>
+        <div className="mb-4">
+          <label className="block text-secondary mb-2">
+            Filter by Customer
+          </label>
+          <input
+            type="text"
+            placeholder="Enter customer name"
+            value={filterPartialCustomer}
+            onChange={(e) => setFilterPartialCustomer(e.target.value)}
+            className="w-full sm:w-1/2 p-2 border rounded"
+          />
+        </div>
         <table className="w-full border-collapse">
           <thead>
             <tr className="bg-secondary text-white">
@@ -1151,7 +1468,7 @@ function CashFlow() {
             </tr>
           </thead>
           <tbody>
-            {partialSalesPayments.map((txn) => (
+            {filteredPartialPayments.map((txn) => (
               <motion.tr
                 key={txn.id}
                 initial={{ opacity: 0 }}
@@ -1229,7 +1546,7 @@ function CashFlow() {
             ))}
           </tbody>
         </table>
-        {partialSalesPayments.length === 0 && (
+        {filteredPartialPayments.length === 0 && (
           <p className="text-gray-600 mt-4">
             No partially paid sales transactions found.
           </p>

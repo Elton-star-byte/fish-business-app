@@ -62,7 +62,10 @@ function Inventory() {
   // Table interactivity states
   const [filterFishType, setFilterFishType] = useState('');
   const [searchQuery, setSearchQuery] = useState('');
+  const [filterSupplier, setFilterSupplier] = useState('');
   const [selectedRowId, setSelectedRowId] = useState(null);
+  // Last action for undo
+  const [lastAction, setLastAction] = useState(null);
 
   const showToast = (message, type) => {
     setToast({ message, type });
@@ -262,9 +265,14 @@ function Inventory() {
       return;
     }
 
+    setLoading(true);
     const parsedStock = parseFloat(stock);
     const parsedTotalPrice = parseFloat(totalStockPrice);
     const parsedAmountPaid = parseFloat(amountPaid);
+    let inventoryAction = null;
+    let cashFlowId = null;
+    let partialPaymentId = null;
+    let historyId = null;
 
     try {
       // Check if fish_type and unit already exist in fish_inventory
@@ -289,7 +297,7 @@ function Inventory() {
         const newAmountPaid = existingStock.amount_paid + parsedAmountPaid;
         const newPricePerUnit = newTotalStockPrice / newQuantity;
 
-        const { error: updateError } = await supabase
+        const { data, error: updateError } = await supabase
           .from('fish_inventory')
           .update({
             quantity: newQuantity,
@@ -299,13 +307,23 @@ function Inventory() {
             created_at: new Date().toISOString(),
             supplier,
           })
-          .eq('id', existingStock.id);
+          .eq('id', existingStock.id)
+          .select()
+          .single();
 
         if (updateError) {
           console.error('Error updating stock in fish_inventory:', updateError);
           showToast(`Failed to update stock: ${updateError.message}`, 'error');
           return;
         }
+        inventoryAction = {
+          id: existingStock.id,
+          wasNew: false,
+          previousQuantity: existingStock.quantity,
+          previousTotalStockPrice: existingStock.total_stock_price,
+          previousAmountPaid: existingStock.amount_paid,
+          previousPricePerUnit: existingStock.price_per_unit,
+        };
       } else {
         // Insert new record
         newQuantity = parsedStock;
@@ -320,14 +338,17 @@ function Inventory() {
           created_at: new Date().toISOString(),
         };
 
-        const { error: insertError } = await supabase
+        const { data: insertedStock, error: insertError } = await supabase
           .from('fish_inventory')
-          .insert([newStock]);
+          .insert([newStock])
+          .select()
+          .single();
         if (insertError) {
           console.error('Error adding stock to fish_inventory:', insertError);
           showToast(`Failed to add stock: ${insertError.message}`, 'error');
           return;
         }
+        inventoryAction = { id: insertedStock.id, wasNew: true };
       }
 
       // Log to inventory_history
@@ -337,12 +358,16 @@ function Inventory() {
         quantity: newQuantity,
         created_at: new Date().toISOString(),
       };
-      const { error: historyError } = await supabase
+      const { data: historyData, error: historyError } = await supabase
         .from('inventory_history')
-        .insert([historyEntry]);
+        .insert([historyEntry])
+        .select()
+        .single();
       if (historyError) {
         console.error('Error logging to inventory_history:', historyError);
         showToast(`Failed to log inventory history: ${historyError.message}`, 'error');
+      } else {
+        historyId = historyData.id;
       }
 
       // Insert expense into cash_flow for amount_paid
@@ -353,12 +378,16 @@ function Inventory() {
           amount: parsedAmountPaid,
           created_at: new Date().toISOString(),
         };
-        const { error: cashFlowError } = await supabase
+        const { data: cashData, error: cashFlowError } = await supabase
           .from('cash_flow')
-          .insert([cashFlowEntry]);
+          .insert([cashFlowEntry])
+          .select()
+          .single();
         if (cashFlowError) {
           console.error('Error adding expense to cash_flow:', cashFlowError);
           showToast(`Failed to record expense: ${cashFlowError.message}`, 'error');
+        } else {
+          cashFlowId = cashData.id;
         }
       }
 
@@ -372,14 +401,33 @@ function Inventory() {
           supplier,
           created_at: new Date().toISOString(),
         };
-        const { error: partialError } = await supabase
+        const { data: partialData, error: partialError } = await supabase
           .from('partially_paid_transactions')
-          .insert([partialPayment]);
+          .insert([partialPayment])
+          .select()
+          .single();
         if (partialError) {
           console.error('Error adding partial payment:', partialError);
           showToast(`Failed to add partial payment: ${partialError.message}`, 'error');
+        } else {
+          partialPaymentId = partialData.id;
         }
       }
+
+      // Store last action for undo
+      setLastAction({
+        inventory: {
+          fishType,
+          unit,
+          stock: parsedStock,
+          totalStockPrice: parsedTotalPrice,
+          amountPaid: parsedAmountPaid,
+          ...inventoryAction,
+        },
+        cashFlowId,
+        partialPaymentId,
+        historyId,
+      });
 
       await fetchData();
       showToast('Stock added successfully!', 'success');
@@ -401,6 +449,95 @@ function Inventory() {
     } catch (error) {
       console.error('Unexpected error in handleAddStock:', error);
       showToast('An unexpected error occurred while adding stock', 'error');
+    } finally {
+      setLoading(false);
+    }
+  };
+
+  const handleUndo = async () => {
+    if (!lastAction) {
+      showToast('No action to undo', 'error');
+      return;
+    }
+
+    setLoading(true);
+    try {
+      // Delete or revert inventory changes
+      if (lastAction.inventory.wasNew) {
+        const { error: deleteError } = await supabase
+          .from('fish_inventory')
+          .delete()
+          .eq('id', lastAction.inventory.id);
+        if (deleteError) {
+          console.error('Error deleting inventory:', deleteError);
+          showToast(`Failed to undo inventory: ${deleteError.message}`, 'error');
+          return;
+        }
+      } else {
+        const { error: updateError } = await supabase
+          .from('fish_inventory')
+          .update({
+            quantity: lastAction.inventory.previousQuantity,
+            total_stock_price: lastAction.inventory.previousTotalStockPrice,
+            amount_paid: lastAction.inventory.previousAmountPaid,
+            price_per_unit: lastAction.inventory.previousPricePerUnit,
+            created_at: new Date().toISOString(),
+          })
+          .eq('id', lastAction.inventory.id);
+        if (updateError) {
+          console.error('Error reverting inventory:', updateError);
+          showToast(`Failed to revert inventory: ${updateError.message}`, 'error');
+          return;
+        }
+      }
+
+      // Delete cash flow entry if exists
+      if (lastAction.cashFlowId) {
+        const { error: cashFlowError } = await supabase
+          .from('cash_flow')
+          .delete()
+          .eq('id', lastAction.cashFlowId);
+        if (cashFlowError) {
+          console.error('Error deleting cash flow:', cashFlowError);
+          showToast(`Failed to undo cash flow: ${cashFlowError.message}`, 'error');
+          return;
+        }
+      }
+
+      // Delete partial payment if exists
+      if (lastAction.partialPaymentId) {
+        const { error: partialError } = await supabase
+          .from('partially_paid_transactions')
+          .delete()
+          .eq('id', lastAction.partialPaymentId);
+        if (partialError) {
+          console.error('Error deleting partial payment:', partialError);
+          showToast(`Failed to undo partial payment: ${partialError.message}`, 'error');
+          return;
+        }
+      }
+
+      // Delete inventory history entry if exists
+      if (lastAction.historyId) {
+        const { error: historyError } = await supabase
+          .from('inventory_history')
+          .delete()
+          .eq('id', lastAction.historyId);
+        if (historyError) {
+          console.error('Error deleting inventory history:', historyError);
+          showToast(`Failed to undo inventory history: ${historyError.message}`, 'error');
+          return;
+        }
+      }
+
+      setLastAction(null);
+      await fetchData();
+      showToast('Stock addition undone successfully!', 'success');
+    } catch (error) {
+      console.error('Unexpected error in handleUndo:', error);
+      showToast('An unexpected error occurred while undoing action', 'error');
+    } finally {
+      setLoading(false);
     }
   };
 
@@ -506,6 +643,17 @@ function Inventory() {
     const matchesFilter = !filterFishType || fish.fish_type === filterFishType;
     return matchesSearch && matchesFilter;
   });
+
+  // Filter partialPayments based on filterSupplier
+  const filteredPartialPayments = partialPayments.filter(txn =>
+    filterSupplier
+      ? txn.supplier.toLowerCase().includes(filterSupplier.toLowerCase())
+      : true
+  );
+
+  // Calculate count of unique suppliers and total amount owed
+  const uniqueSuppliersCount = [...new Set(partialPayments.map(txn => txn.supplier))].length;
+  const totalAmountOwed = partialPayments.reduce((sum, txn) => sum + parseFloat(txn.amount_owed), 0).toFixed(2);
 
   // Define vibrant colors for pie chart
   const chartColors = [
@@ -787,6 +935,26 @@ function Inventory() {
               >
                 Clear Form
               </button>
+              {lastAction && (
+                <button
+                  type="button"
+                  onClick={handleUndo}
+                  className={`flex-1 p-2 rounded text-white transition ${loading ? 'bg-gray-400 cursor-not-allowed' : 'bg-red-500 hover:bg-red-600'}`}
+                  disabled={loading}
+                >
+                  {loading ? (
+                    <div className="flex justify-center items-center">
+                      <svg className="animate-spin h-5 w-5 text-white mr-2" viewBox="0 0 24 24">
+                        <circle className="opacity-25" cx="12" cy="12" r="10" stroke="currentColor" strokeWidth="4" fill="none" />
+                        <path className="opacity-75" fill="currentColor" d="M4 12a8 8 0 018-8v8z" />
+                      </svg>
+                      Undoing...
+                    </div>
+                  ) : (
+                    'Undo Last Action'
+                  )}
+                </button>
+              )}
             </div>
           </form>
         </motion.div>
@@ -946,7 +1114,32 @@ function Inventory() {
         animate={{ scale: 1 }}
         className="p-6 bg-gray-50 rounded-lg shadow border"
       >
-        <h3 className="text-2xl font-bold text-secondary mb-4">Partially Paid Supplier Transactions</h3>
+        <h3 className="text-2xl font-bold text-secondary mb-2">Partially Paid Supplier Transactions</h3>
+        <div className="mb-4">
+          <p className="text-secondary">
+            Total Suppliers: {uniqueSuppliersCount}
+          </p>
+          <p className="text-secondary">
+            Total Amount Owed: TZS{" "}
+            {parseFloat(totalAmountOwed).toLocaleString("en-TZ", {
+              minimumFractionDigits: 2,
+              maximumFractionDigits: 2,
+            })}
+          </p>
+        </div>
+        <div className="mb-4">
+          <label className="block text-secondary mb-2">
+            Filter by Supplier
+          </label>
+          <input
+            type="text"
+            placeholder="Enter supplier name"
+            value={filterSupplier}
+            onChange={(e) => setFilterSupplier(e.target.value)}
+            className="w-full sm:w-1/2 p-2 border rounded"
+            disabled={loading}
+          />
+        </div>
         {loading ? (
           <div className="flex justify-center items-center h-32">
             <svg className="animate-spin h-8 w-8 text-primary" viewBox="0 0 24 24">
@@ -966,7 +1159,7 @@ function Inventory() {
               </tr>
             </thead>
             <tbody>
-              {partialPayments.map((txn) => (
+              {filteredPartialPayments.map((txn) => (
                 <motion.tr
                   key={txn.id}
                   initial={{ opacity: 0 }}
@@ -1009,7 +1202,7 @@ function Inventory() {
             </tbody>
           </table>
         )}
-        {partialPayments.length === 0 && !loading && <p className="text-gray-600 mt-4">No partially paid supplier transactions found.</p>}
+        {filteredPartialPayments.length === 0 && !loading && <p className="text-gray-600 mt-4">No partially paid supplier transactions found.</p>}
       </motion.div>
     </motion.div>
   );

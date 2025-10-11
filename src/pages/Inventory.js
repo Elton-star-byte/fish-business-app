@@ -154,6 +154,7 @@ function Inventory() {
       const { data: inventory, error: invError } = await supabase
         .from('fish_inventory')
         .select('*')
+        .neq('quantity', 0)
         .order('created_at', { ascending: false });
       if (invError) {
         console.error('Error fetching inventory:', invError);

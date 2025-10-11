@@ -64,7 +64,7 @@ function CashFlow() {
       const { data: fishData, error: fishError } = await supabase
         .from("fish_inventory")
         .select("fish_type, unit, quantity")
-        .gt("quantity", 0)
+        .neq("quantity", 0)
         .order("fish_type", { ascending: true });
       if (fishError) {
         console.error("Error fetching fish types:", fishError);
@@ -379,45 +379,32 @@ function CashFlow() {
         }
 
         const newQuantity = (parseFloat(inventoryData.quantity) - parsedQuantity).toFixed(2);
-        if (parseFloat(newQuantity) === 0) {
-          const { error: deleteError } = await supabase
-            .from("fish_inventory")
-            .delete()
-            .eq("id", inventoryData.id);
-          if (deleteError) {
-            console.error("Error deleting zero-quantity stock:", deleteError);
-            showToast(
-              `Failed to delete zero-quantity stock: ${deleteError.message}`,
-              "error",
-            );
-            return;
-          }
-          inventoryUpdate = { id: inventoryData.id, wasDeleted: true };
-        } else {
-          const newTotalStockPrice = (parseFloat(newQuantity) * parseFloat(inventoryData.price_per_unit)).toFixed(2);
-          const { error: updateError } = await supabase
-            .from("fish_inventory")
-            .update({
-              quantity: parseFloat(newQuantity),
-              total_stock_price: parseFloat(newTotalStockPrice),
-              created_at: new Date().toISOString(),
-            })
-            .eq("id", inventoryData.id);
-          if (updateError) {
-            console.error("Error updating inventory:", updateError);
-            showToast(
-              `Failed to update inventory: ${updateError.message}`,
-              "error",
-            );
-            return;
-          }
-          inventoryUpdate = {
-            id: inventoryData.id,
-            previousQuantity: inventoryData.quantity,
-            previousTotalStockPrice: inventoryData.total_stock_price,
-            wasDeleted: false,
-          };
+        const newTotalStockPrice = (parseFloat(newQuantity) * parseFloat(inventoryData.price_per_unit)).toFixed(2);
+        const { error: updateError } = await supabase
+          .from("fish_inventory")
+          .update({
+            quantity: parseFloat(newQuantity),
+            total_stock_price: parseFloat(newTotalStockPrice),
+            created_at: new Date().toISOString(),
+          })
+          .eq("id", inventoryData.id);
+        if (updateError) {
+          console.error("Error updating inventory:", updateError);
+          showToast(
+            `Failed to update inventory: ${updateError.message}`,
+            "error",
+          );
+          return;
         }
+        if (parseFloat(newQuantity) === 0) {
+          showToast(`Out of stock for ${fishType} (${unit}).`, "error");
+        }
+        inventoryUpdate = {
+          id: inventoryData.id,
+          previousQuantity: inventoryData.quantity,
+          previousTotalStockPrice: inventoryData.total_stock_price,
+          wasDeleted: false,
+        };
 
         newTransaction = {
           type: "income",
@@ -606,57 +593,36 @@ function CashFlow() {
         }
 
         if (lastAction.inventoryUpdate) {
-          if (lastAction.inventoryUpdate.wasDeleted) {
-            const { error: insertError } = await supabase
-              .from("fish_inventory")
-              .insert({
-                fish_type: lastAction.inventoryUpdate.fishType,
-                unit: lastAction.inventoryUpdate.unit,
-                quantity: parseFloat(lastAction.inventoryUpdate.quantity),
-                price_per_unit: lastAction.inventoryUpdate.previousTotalStockPrice / lastAction.inventoryUpdate.previousQuantity,
-                total_stock_price: parseFloat(lastAction.inventoryUpdate.previousTotalStockPrice),
-                created_at: new Date().toISOString(),
-              });
-            if (insertError) {
-              console.error("Error restoring inventory:", insertError);
-              showToast(
-                `Failed to restore inventory: ${insertError.message}`,
-                "error",
-              );
-              return;
-            }
-          } else {
-            const { data: inventoryData, error: fetchError } = await supabase
-              .from("fish_inventory")
-              .select("quantity, total_stock_price")
-              .eq("id", lastAction.inventoryUpdate.id)
-              .single();
-            if (fetchError) {
-              console.error("Error fetching inventory for undo:", fetchError);
-              showToast(
-                `Failed to fetch inventory for undo: ${fetchError.message}`,
-                "error",
-              );
-              return;
-            }
-            const restoredQuantity = (parseFloat(inventoryData.quantity) + parseFloat(lastAction.inventoryUpdate.quantity)).toFixed(2);
-            const restoredTotalStockPrice = (parseFloat(inventoryData.total_stock_price) + parseFloat(lastAction.inventoryUpdate.previousTotalStockPrice)).toFixed(2);
-            const { error: updateError } = await supabase
-              .from("fish_inventory")
-              .update({
-                quantity: parseFloat(restoredQuantity),
-                total_stock_price: parseFloat(restoredTotalStockPrice),
-                created_at: new Date().toISOString(),
-              })
-              .eq("id", lastAction.inventoryUpdate.id);
-            if (updateError) {
-              console.error("Error restoring inventory:", updateError);
-              showToast(
-                `Failed to restore inventory: ${updateError.message}`,
-                "error",
-              );
-              return;
-            }
+          const { data: inventoryData, error: fetchError } = await supabase
+            .from("fish_inventory")
+            .select("quantity, total_stock_price, price_per_unit")
+            .eq("id", lastAction.inventoryUpdate.id)
+            .single();
+          if (fetchError) {
+            console.error("Error fetching inventory for undo:", fetchError);
+            showToast(
+              `Failed to fetch inventory for undo: ${fetchError.message}`,
+              "error",
+            );
+            return;
+          }
+          const restoredQuantity = (parseFloat(inventoryData.quantity) + parseFloat(lastAction.inventoryUpdate.quantity)).toFixed(2);
+          const restoredTotalStockPrice = (parseFloat(restoredQuantity) * parseFloat(inventoryData.price_per_unit)).toFixed(2);
+          const { error: updateError } = await supabase
+            .from("fish_inventory")
+            .update({
+              quantity: parseFloat(restoredQuantity),
+              total_stock_price: parseFloat(restoredTotalStockPrice),
+              created_at: new Date().toISOString(),
+            })
+            .eq("id", lastAction.inventoryUpdate.id);
+          if (updateError) {
+            console.error("Error restoring inventory:", updateError);
+            showToast(
+              `Failed to restore inventory: ${updateError.message}`,
+              "error",
+            );
+            return;
           }
         }
       } else if (lastAction.type === "expense" || lastAction.type === "other_income") {
@@ -790,14 +756,12 @@ function CashFlow() {
     return parseFloat(qty).toFixed(2);
   };
 
-  // Moved filteredPartialPayments before uniquePeopleCount and totalAmountOwed
   const filteredPartialPayments = partialSalesPayments.filter(txn =>
     filterPartialCustomer
       ? txn.name.toLowerCase().includes(filterPartialCustomer.toLowerCase())
       : true
   );
 
-  // Calculate count of unique people and total amount owed based on filtered payments
   const uniquePeopleCount = [...new Set(filteredPartialPayments.map(txn => txn.name))].length;
   const totalAmountOwed = filteredPartialPayments.reduce((sum, txn) => sum + parseFloat(txn.amount_owed), 0).toFixed(2);
 

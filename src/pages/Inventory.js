@@ -571,7 +571,7 @@ function Inventory() {
 
       const cashFlowEntry = {
         type: 'expense',
-        item: `Payment for ${data.item}`,
+        item: `${data.item} Payment`, // Standardized to include 'Stock' from partial payment item
         amount: amountToAdd,
         created_at: new Date().toISOString(),
       };
@@ -651,9 +651,9 @@ function Inventory() {
       : true
   );
 
-  // Calculate count of unique suppliers and total amount owed
-  const uniqueSuppliersCount = [...new Set(partialPayments.map(txn => txn.supplier))].length;
-  const totalAmountOwed = partialPayments.reduce((sum, txn) => sum + parseFloat(txn.amount_owed), 0).toFixed(2);
+  // Calculate count of unique suppliers and total amount owed based on filtered payments
+  const uniqueSuppliersCount = [...new Set(filteredPartialPayments.map(txn => txn.supplier))].length;
+  const totalAmountOwed = filteredPartialPayments.reduce((sum, txn) => sum + parseFloat(txn.amount_owed), 0).toFixed(2);
 
   // Define vibrant colors for pie chart
   const chartColors = [

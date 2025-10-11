@@ -5,6 +5,8 @@
   "dependencies": {
     "@supabase/supabase-js": "^2.57.2",
     "chart.js": "^4.5.0",
+    "chartjs-adapter-date-fns": "^3.0.0",
+    "date-fns": "^2.30.0",
     "file-saver": "^2.0.5",
     "framer-motion": "^12.23.12",
     "jspdf": "^3.0.3",

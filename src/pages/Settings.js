@@ -5,6 +5,7 @@ import supabase from '../supabaseClient';
 function Settings() {
   const [fishTypes, setFishTypes] = useState([]);
   const [suppliers, setSuppliers] = useState([]);
+  const [notificationSettings, setNotificationSettings] = useState([]);
   const [showFishModal, setShowFishModal] = useState(false);
   const [showSupplierModal, setShowSupplierModal] = useState(false);
   const [showResetModal, setShowResetModal] = useState(false);
@@ -39,6 +40,17 @@ function Settings() {
         return;
       }
       setSuppliers(supplierData || []);
+
+      // Fetch notification settings
+      const { data: notificationData, error: notificationError } = await supabase
+        .from("notification_settings")
+        .select("*");
+      if (notificationError) {
+        console.error("Error fetching notification settings:", notificationError);
+        alert(`Failed to fetch notification settings: ${notificationError.message}`);
+        return;
+      }
+      setNotificationSettings(notificationData || []);
     } catch (error) {
       console.error("Unexpected error in fetchData:", error);
       alert("An unexpected error occurred while fetching data");
@@ -71,9 +83,21 @@ function Settings() {
       )
       .subscribe();
 
+    const notificationSettingsSubscription = supabase
+      .channel("notification_settings_changes")
+      .on(
+        "postgres_changes",
+        { event: "*", schema: "public", table: "notification_settings" },
+        () => {
+          fetchData();
+        },
+      )
+      .subscribe();
+
     return () => {
       supabase.removeChannel(fishTypesSubscription);
       supabase.removeChannel(suppliersSubscription);
+      supabase.removeChannel(notificationSettingsSubscription);
     };
   }, []);
 
@@ -219,7 +243,7 @@ function Settings() {
   const handleFactoryReset = async () => {
     if (
       !window.confirm(
-        "Warning: This will clear all data in fish_types, suppliers, fish_inventory, partially_paid_transactions, and cash_flow. Are you sure? This action cannot be undone.",
+        "Warning: This will clear all data in fish_types, suppliers, fish_inventory, partially_paid_transactions, cash_flow, and notification_settings. Are you sure? This action cannot be undone.",
       )
     )
       return;
@@ -229,12 +253,40 @@ function Settings() {
       await supabase.from("fish_inventory").delete().neq("id", 0);
       await supabase.from("partially_paid_transactions").delete().neq("id", 0);
       await supabase.from("cash_flow").delete().neq("id", 0);
+      await supabase.from("notification_settings").delete().neq("id", 0);
       alert("Factory reset completed! All data cleared.");
       setShowResetModal(false);
       await fetchData(); // Refresh data
     } catch (error) {
       console.error("Unexpected error in handleFactoryReset:", error);
       alert("An unexpected error occurred during factory reset");
+    }
+  };
+
+  const handleUpdateNotificationSetting = async (settingName, isEnabled, thresholdValue) => {
+    try {
+      const updates = { is_enabled: isEnabled };
+      if (thresholdValue !== undefined) {
+        if (isNaN(thresholdValue) || thresholdValue < 0) {
+          alert(`Invalid threshold value for ${settingName}`);
+          return;
+        }
+        updates.threshold_value = parseFloat(thresholdValue);
+      }
+      const { error } = await supabase
+        .from("notification_settings")
+        .update(updates)
+        .eq("setting_name", settingName);
+      if (error) {
+        console.error(`Error updating ${settingName}:`, error);
+        alert(`Failed to update ${settingName}: ${error.message}`);
+        return;
+      }
+      alert(`${settingName.replace(/_/g, ' ')} updated successfully!`);
+      await fetchData(); // Refresh data
+    } catch (error) {
+      console.error(`Unexpected error in handleUpdateNotificationSetting for ${settingName}:`, error);
+      alert(`An unexpected error occurred while updating ${settingName}`);
     }
   };
 
@@ -247,8 +299,8 @@ function Settings() {
     >
       <h2 className="text-3xl font-bold text-secondary mb-6">Settings</h2>
 
-      {/* Two-column layout for Manage Fish Types and Manage Suppliers */}
-      <div className="grid grid-cols-1 lg:grid-cols-2 gap-6 mb-6">
+      {/* Three-column layout for Manage Fish Types, Suppliers, and Notifications */}
+      <div className="grid grid-cols-1 lg:grid-cols-3 gap-6 mb-6">
         {/* Left Card: Manage Fish Types */}
         <motion.div
           initial={{ scale: 0.9 }}
@@ -309,7 +361,7 @@ function Settings() {
           )}
         </motion.div>
 
-        {/* Right Card: Manage Suppliers */}
+        {/* Middle Card: Manage Suppliers */}
         <motion.div
           initial={{ scale: 0.9 }}
           animate={{ scale: 1 }}
@@ -370,6 +422,133 @@ function Settings() {
           {suppliers.length === 0 && (
             <p className="text-gray-600 mt-4">No suppliers found.</p>
           )}
+        </motion.div>
+
+        {/* Right Card: Manage Notifications */}
+        <motion.div
+          initial={{ scale: 0.9 }}
+          animate={{ scale: 1 }}
+          className="p-6 bg-gray-50 rounded-lg shadow border"
+        >
+          <h3 className="text-2xl font-bold text-secondary mb-4">
+            Manage Notifications
+          </h3>
+          <div className="space-y-4">
+            {[
+              {
+                name: "negative_net_profit",
+                label: "Negative Daily Net Profit",
+                hasThreshold: false,
+              },
+              {
+                name: "high_customer_balances_amount",
+                label: "High Customer Balances (TZS)",
+                hasThreshold: true,
+                type: "number",
+                min: 0,
+                step: 1000,
+                placeholder: "Enter amount in TZS",
+              },
+              {
+                name: "high_customer_balances_percent",
+                label: "High Customer Balances (% of Capital)",
+                hasThreshold: true,
+                type: "number",
+                min: 0,
+                max: 100,
+                step: 0.1,
+                placeholder: "Enter percentage",
+                format: (value) => `${(value * 100).toFixed(1)}%`,
+                parse: (value) => parseFloat(value) / 100,
+              },
+              {
+                name: "overdue_payments",
+                label: "Overdue Partial Payments (Days)",
+                hasThreshold: true,
+                type: "number",
+                min: 1,
+                step: 1,
+                placeholder: "Enter days",
+              },
+              {
+                name: "low_inventory",
+                label: "Low Inventory (Units)",
+                hasThreshold: true,
+                type: "number",
+                min: 0,
+                step: 1,
+                placeholder: "Enter units",
+              },
+              {
+                name: "significant_capital_change",
+                label: "Significant Capital Change (%)",
+                hasThreshold: true,
+                type: "number",
+                min: 0,
+                max: 100,
+                step: 0.1,
+                placeholder: "Enter percentage",
+                format: (value) => `${(value * 100).toFixed(1)}%`,
+                parse: (value) => parseFloat(value) / 100,
+              },
+              {
+                name: "data_inconsistencies",
+                label: "Data Inconsistencies",
+                hasThreshold: false,
+              },
+            ].map((setting) => {
+              const settingData = notificationSettings.find(
+                (s) => s.setting_name === setting.name,
+              ) || { is_enabled: true, threshold_value: null };
+              return (
+                <div key={setting.name} className="flex items-center justify-between">
+                  <div className="flex items-center space-x-2">
+                    <input
+                      type="checkbox"
+                      checked={settingData.is_enabled}
+                      onChange={(e) =>
+                        handleUpdateNotificationSetting(
+                          setting.name,
+                          e.target.checked,
+                          settingData.threshold_value,
+                        )
+                      }
+                      className="h-4 w-4 text-primary focus:ring-primary border-gray-300 rounded"
+                    />
+                    <label className="text-secondary">
+                      {setting.label}
+                    </label>
+                  </div>
+                  {setting.hasThreshold && (
+                    <input
+                      type={setting.type}
+                      value={
+                        setting.format
+                          ? setting.format(settingData.threshold_value || 0)
+                          : settingData.threshold_value || ""
+                      }
+                      onChange={(e) => {
+                        const value = setting.parse
+                          ? setting.parse(e.target.value)
+                          : parseFloat(e.target.value);
+                        handleUpdateNotificationSetting(
+                          setting.name,
+                          settingData.is_enabled,
+                          value,
+                        );
+                      }}
+                      disabled={!settingData.is_enabled}
+                      className="w-32 p-2 border rounded text-secondary"
+                      placeholder={setting.placeholder}
+                      min={setting.min}
+                      max={setting.max}
+                      step={setting.step}
+                    />
+                  )}
+                </div>
+              );
+            })}
+          </div>
         </motion.div>
       </div>
 
@@ -509,8 +688,8 @@ function Settings() {
             </h3>
             <p className="text-gray-600 mb-4">
               This will clear all data in fish_types, suppliers, fish_inventory,
-              partially_paid_transactions, and cash_flow. This action cannot be
-              undone. Are you sure?
+              partially_paid_transactions, cash_flow, and notification_settings.
+              This action cannot be undone. Are you sure?
             </p>
             <div className="flex justify-end gap-2">
               <button

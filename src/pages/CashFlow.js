@@ -42,7 +42,7 @@ function CashFlow() {
   const [paymentAmount, setPaymentAmount] = useState({});
   const [filterType, setFilterType] = useState("all");
   const [filterCustomer, setFilterCustomer] = useState("");
-  const [filterPartialCustomer, setFilterPartialCustomer] = useState(""); // New state for partial payments filter
+  const [filterPartialCustomer, setFilterPartialCustomer] = useState("");
   const [filterStartDate, setFilterStartDate] = useState("");
   const [filterEndDate, setFilterEndDate] = useState("");
   const [sortColumn, setSortColumn] = useState("created_at");
@@ -52,7 +52,7 @@ function CashFlow() {
   const [toast, setToast] = useState(null);
   const [errors, setErrors] = useState({});
   const [isFormExpanded, setIsFormExpanded] = useState(true);
-  const [lastAction, setLastAction] = useState(null); // Store last sale action for undo
+  const [lastAction, setLastAction] = useState(null);
 
   const showToast = (message, type) => {
     setToast({ message, type });
@@ -61,7 +61,6 @@ function CashFlow() {
   const fetchData = useCallback(async () => {
     setLoading(true);
     try {
-      // Fetch fish types
       const { data: fishData, error: fishError } = await supabase
         .from("fish_inventory")
         .select("fish_type, unit, quantity")
@@ -83,7 +82,6 @@ function CashFlow() {
       });
       setFishTypes(uniqueFishTypes);
 
-      // Fetch transactions
       const { data: txnData, error: txnError } = await supabase
         .from("cash_flow")
         .select(
@@ -98,7 +96,6 @@ function CashFlow() {
       setTransactions(txnData || []);
       setFilteredTransactions(txnData || []);
 
-      // Calculate cash in hand for current period (today)
       const todayStart = new Date();
       todayStart.setHours(0, 0, 0, 0);
       const todayEnd = new Date();
@@ -124,7 +121,6 @@ function CashFlow() {
         0,
       );
 
-      // Calculate cash in hand for previous period (yesterday)
       const yesterdayStart = new Date();
       yesterdayStart.setDate(yesterdayStart.getDate() - 1);
       yesterdayStart.setHours(0, 0, 0, 0);
@@ -153,7 +149,6 @@ function CashFlow() {
         0,
       );
 
-      // Set overall cash in hand
       const { data: allCashData, error: allCashError } = await supabase
         .from("cash_flow")
         .select("type, amount");
@@ -171,7 +166,6 @@ function CashFlow() {
       );
       setCashInHand(cashInHandValue);
 
-      // Determine cash flow trend
       if (todayCashInHand > yesterdayCashInHand) {
         setCashFlowTrend("up");
       } else if (todayCashInHand < yesterdayCashInHand) {
@@ -180,7 +174,6 @@ function CashFlow() {
         setCashFlowTrend("neutral");
       }
 
-      // Fetch partial payments
       const { data: partials, error: partialError } = await supabase
         .from("partially_paid_transactions")
         .select("id, item, amount_owed, amount_paid, name, created_at")
@@ -339,11 +332,10 @@ function CashFlow() {
 
     try {
       if (type === "sale") {
-        const parsedQuantity = Number(parseFloat(quantity).toFixed(2)); // Ensure 2 decimal places
+        const parsedQuantity = Number(parseFloat(quantity).toFixed(2));
         const parsedTotalPrice = parseFloat(totalPrice);
         const parsedAmountPaid = parseFloat(amountPaid);
 
-        // Insert into sales table
         const saleEntry = {
           fish_type: fishType,
           customer,
@@ -470,7 +462,6 @@ function CashFlow() {
           partialPayment.id = partialData?.id;
         }
 
-        // Store last action for undo
         setLastAction({
           type: "sale",
           transaction: newTransaction,
@@ -484,7 +475,6 @@ function CashFlow() {
           saleId: saleData.id,
         });
 
-        // Clear form
         setType("sale");
         setFishType("");
         setUnit("qty");
@@ -519,7 +509,6 @@ function CashFlow() {
         }
         newTransaction.id = txnData.id;
 
-        // Store last action for undo
         setLastAction({
           type: "expense",
           transaction: newTransaction,
@@ -551,7 +540,6 @@ function CashFlow() {
         }
         newTransaction.id = txnData.id;
 
-        // Store last action for undo
         setLastAction({
           type: "other_income",
           transaction: newTransaction,
@@ -581,7 +569,6 @@ function CashFlow() {
     setFormLoading(true);
     try {
       if (lastAction.type === "sale") {
-        // Delete sale from sales table
         if (lastAction.saleId) {
           const { error: saleError } = await supabase
             .from("sales")
@@ -594,7 +581,6 @@ function CashFlow() {
           }
         }
 
-        // Delete cash flow transaction
         const { error: txnError } = await supabase
           .from("cash_flow")
           .delete()
@@ -605,7 +591,6 @@ function CashFlow() {
           return;
         }
 
-        // Delete partial payment if exists
         if (lastAction.partialPayment?.id) {
           const { error: partialError } = await supabase
             .from("partially_paid_transactions")
@@ -620,10 +605,8 @@ function CashFlow() {
           }
         }
 
-        // Restore inventory
         if (lastAction.inventoryUpdate) {
           if (lastAction.inventoryUpdate.wasDeleted) {
-            // Re-insert deleted inventory record
             const { error: insertError } = await supabase
               .from("fish_inventory")
               .insert({
@@ -643,7 +626,6 @@ function CashFlow() {
               return;
             }
           } else {
-            // Update existing inventory record
             const { data: inventoryData, error: fetchError } = await supabase
               .from("fish_inventory")
               .select("quantity, total_stock_price")
@@ -678,7 +660,6 @@ function CashFlow() {
           }
         }
       } else if (lastAction.type === "expense" || lastAction.type === "other_income") {
-        // Delete cash flow transaction
         const { error: txnError } = await supabase
           .from("cash_flow")
           .delete()
@@ -804,22 +785,21 @@ function CashFlow() {
     }
   };
 
-  // Format quantity for display
   const formatQuantity = (qty) => {
     if (!qty) return "-";
     return parseFloat(qty).toFixed(2);
   };
 
-  // Calculate count of unique people and total amount owed
-  const uniquePeopleCount = [...new Set(partialSalesPayments.map(txn => txn.name))].length;
-  const totalAmountOwed = partialSalesPayments.reduce((sum, txn) => sum + parseFloat(txn.amount_owed), 0).toFixed(2);
-
-  // Filter partial sales payments by customer name
+  // Moved filteredPartialPayments before uniquePeopleCount and totalAmountOwed
   const filteredPartialPayments = partialSalesPayments.filter(txn =>
     filterPartialCustomer
       ? txn.name.toLowerCase().includes(filterPartialCustomer.toLowerCase())
       : true
   );
+
+  // Calculate count of unique people and total amount owed based on filtered payments
+  const uniquePeopleCount = [...new Set(filteredPartialPayments.map(txn => txn.name))].length;
+  const totalAmountOwed = filteredPartialPayments.reduce((sum, txn) => sum + parseFloat(txn.amount_owed), 0).toFixed(2);
 
   return (
     <motion.div
@@ -1025,7 +1005,6 @@ function CashFlow() {
                           value={quantity}
                           onChange={(e) => {
                             const value = e.target.value;
-                            // Allow empty input or valid number with up to 2 decimal places
                             if (value === "" || /^\d*\.?\d{0,2}$/.test(value)) {
                               setQuantity(value);
                               setErrors({ ...errors, quantity: "" });
